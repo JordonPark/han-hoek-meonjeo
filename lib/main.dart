@@ -1303,7 +1303,32 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     ], distribution: MainAxisAlignment.spaceEvenly);
   }
 
-  Widget home() => spacedPage([
+  Widget home() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Expanded(child: homeContent()),
+      if (showAds)
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final width = min(
+              constraints.maxWidth.floor(),
+              AdSize.banner.width,
+            );
+            if (width <= 0) return const SizedBox.shrink();
+            final orientation = width < AdSize.banner.width
+                ? MediaQuery.orientationOf(context)
+                : null;
+            return AdBanner(
+              key: ValueKey((width, orientation)),
+              footerWidth: width,
+              onAdInfo: showAdInfo,
+            );
+          },
+        ),
+    ],
+  );
+
+  Widget homeContent() => spacedPage([
     Column(
       children: [
         appTitle(),
@@ -1421,7 +1446,6 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
             ),
             child: const Text('앱 정보'),
           ),
-          if (showAds) AdBanner(onAdInfo: showAdInfo),
         ],
       ),
     ),
@@ -2875,9 +2899,10 @@ Future<InitializationStatus> _configureAds() async {
 }
 
 class AdBanner extends StatefulWidget {
-  const AdBanner({super.key, required this.onAdInfo});
+  const AdBanner({super.key, required this.onAdInfo, this.footerWidth});
 
   final VoidCallback onAdInfo;
+  final int? footerWidth;
   @override
   State<AdBanner> createState() => _AdBannerState();
 }
@@ -2896,36 +2921,55 @@ class _AdBannerState extends State<AdBanner> {
     try {
       await initializeAds();
       if (!mounted) return;
-      const androidTestBanner = 'ca-app-pub-3940256099942544/6300978111';
-      const iosTestBanner = 'ca-app-pub-3940256099942544/2934735716';
+      final width = widget.footerWidth;
+      final adaptive = width != null && width < AdSize.banner.width;
+      final size = adaptive
+          ? await AdSize.getLargeAnchoredAdaptiveBannerAdSize(width)
+          : AdSize.banner;
+      if (!mounted || size == null || size.height <= 0) return;
+      final androidTestBanner = adaptive
+          ? 'ca-app-pub-3940256099942544/9214589741'
+          : 'ca-app-pub-3940256099942544/6300978111';
+      final iosTestBanner = adaptive
+          ? 'ca-app-pub-3940256099942544/2435281174'
+          : 'ca-app-pub-3940256099942544/2934735716';
       const iosLiveBanner = 'ca-app-pub-6973627802571104/7527242316';
       const useLiveIosBanner =
           kReleaseMode && !bool.fromEnvironment('ADMOB_TEST_ADS');
-      banner = BannerAd(
-        size: AdSize.banner,
+      final ad = BannerAd(
+        size: size,
         adUnitId: defaultTargetPlatform == TargetPlatform.android
             ? androidTestBanner
             : (useLiveIosBanner ? iosLiveBanner : iosTestBanner),
         request: const AdRequest(nonPersonalizedAds: true),
         listener: BannerAdListener(
-          onAdLoaded: (_) {
-            if (mounted) setState(() => loaded = true);
+          onAdLoaded: (ad) {
+            if (mounted && banner == ad) setState(() => loaded = true);
           },
-          onAdFailedToLoad: (ad, _) {
-            if (banner == ad) banner = null;
-            unawaited(ad.dispose());
-          },
+          onAdFailedToLoad: (ad, _) => discard(ad),
         ),
       );
-      await banner!.load();
+      setState(() => banner = ad);
+      await ad.load();
     } on Exception catch (_) {
-      // Ads can fail without preventing offline play.
+      final ad = banner;
+      if (ad != null) discard(ad);
     }
+  }
+
+  void discard(Ad ad) {
+    if (!mounted || banner != ad) return;
+    setState(() {
+      banner = null;
+      loaded = false;
+    });
+    unawaited(ad.dispose());
   }
 
   @override
   void dispose() {
     final ad = banner;
+    banner = null;
     if (ad != null) unawaited(ad.dispose());
     super.dispose();
   }
@@ -2933,28 +2977,45 @@ class _AdBannerState extends State<AdBanner> {
   @override
   Widget build(BuildContext context) {
     final ad = banner;
-    if (!adsSupported || !loaded || ad == null) return const SizedBox.shrink();
+    final footer = widget.footerWidth != null;
+    if (ad == null || (!loaded && !footer)) return const SizedBox.shrink();
     return LayoutBuilder(
       builder: (context, constraints) {
-        const size = AdSize.banner;
+        final size = ad.size;
         if (constraints.maxWidth < size.width) {
           return const SizedBox.shrink();
         }
-        return Center(
+        final content = Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               SizedBox(
                 width: size.width.toDouble(),
                 height: size.height.toDouble(),
-                child: AdWidget(ad: ad),
+                child: loaded ? AdWidget(ad: ad) : null,
               ),
-              TextButton(
-                onPressed: widget.onAdInfo,
-                child: const Text('광고 정보 및 신고'),
+              if (footer) const SizedBox(height: 8),
+              Visibility(
+                visible: loaded,
+                maintainState: true,
+                maintainAnimation: true,
+                maintainSize: true,
+                child: TextButton(
+                  onPressed: widget.onAdInfo,
+                  child: const Text('광고 정보 및 신고'),
+                ),
               ),
             ],
           ),
+        );
+        if (!footer) return content;
+        return Container(
+          decoration: const BoxDecoration(
+            color: paper,
+            border: Border(top: BorderSide(color: Color(0x3331271c))),
+          ),
+          padding: const EdgeInsets.only(top: 12, bottom: 4),
+          child: content,
         );
       },
     );

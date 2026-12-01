@@ -6,6 +6,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_mobile_ads/google_mobile_ads.dart';
+// ignore: implementation_imports
+import 'package:google_mobile_ads/src/ad_instance_manager.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:rabbit_sketchbook/fun_design.dart';
 import 'package:rabbit_sketchbook/main.dart';
@@ -1178,11 +1181,13 @@ void main() {
     },
   );
 
-  testWidgets('ads require consent and stay off after withdrawal', (
+  testWidgets('the home banner fits a narrow safe area and respects consent', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(390, 950);
+    tester.view.physicalSize = const Size(390, 660);
+    tester.view.padding = const FakeViewPadding(right: 72, bottom: 18);
+    tester.view.viewPadding = const FakeViewPadding(right: 72, bottom: 18);
     addTearDown(tester.view.reset);
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(disableAnimations: true);
@@ -1191,28 +1196,41 @@ void main() {
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     SharedPreferences.setMockInitialValues({sketchFlowSetupKey: true});
     final preferences = await SharedPreferences.getInstance();
-    const adsChannel = MethodChannel('plugins.flutter.io/google_mobile_ads');
+    final adsChannel = instanceManager.channel;
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     final adCalls = <MethodCall>[];
     messenger.setMockMethodCallHandler(adsChannel, (call) async {
       adCalls.add(call);
-      if (call.method == 'MobileAds#initialize') {
-        throw PlatformException(code: 'test-offline');
-      }
-      return null;
+      return switch (call.method) {
+        'MobileAds#initialize' => InitializationStatus({}),
+        'AdSize#getLargeAnchoredAdaptiveBannerAdSize' => 50,
+        _ => null,
+      };
     });
-    addTearDown(() => messenger.setMockMethodCallHandler(adsChannel, null));
+    messenger.setMockMethodCallHandler(
+      SystemChannels.platform_views,
+      (call) async => null,
+    );
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(adsChannel, null);
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+    });
 
     Future<void> openHome() async {
       await tester.pumpWidget(const Sketchbook());
+      final homeTitle = find.text('60초 동안 그림을 맞혀요');
       await tester.runAsync(() async {
-        for (var attempt = 0; attempt < 50; attempt++) {
-          if (find.text('시작').evaluate().isNotEmpty) return;
+        for (
+          var attempt = 0;
+          attempt < 50 && homeTitle.evaluate().isEmpty;
+          attempt++
+        ) {
           await Future<void>.delayed(const Duration(milliseconds: 20));
           await tester.pump();
         }
       });
+      expect(homeTitle, findsOneWidget);
       await tester.pumpAndSettle();
     }
 
@@ -1235,17 +1253,51 @@ void main() {
       '_init',
       'MobileAds#updateRequestConfiguration',
       'MobileAds#initialize',
+      'AdSize#getLargeAnchoredAdaptiveBannerAdSize',
+      'loadBannerAd',
     ]);
     expect(adCalls[1].arguments['maxAdContentRating'], 'PG');
+    expect(adCalls[3].arguments['width'], 246);
+    final request = adCalls.last.arguments;
+    expect((request['request'] as AdRequest).nonPersonalizedAds, isTrue);
+
+    final scroll = find.byType(SingleChildScrollView);
+    final viewportBeforeLoad = tester.getRect(scroll);
+    final ad = find.byType(AdWidget);
+    expect(ad, findsNothing);
+    await messenger.handlePlatformMessage(
+      adsChannel.name,
+      adsChannel.codec.encodeMethodCall(
+        MethodCall('onAdEvent', {
+          'adId': request['adId'],
+          'eventName': 'onAdLoaded',
+        }),
+      ),
+      null,
+    );
+    await tester.pumpAndSettle();
+
+    final bannerRect = tester.getRect(ad);
+    expect(tester.getRect(scroll), viewportBeforeLoad);
+    expect(bannerRect.size, const Size(246, 50));
+    expect(bannerRect.center.dx, 195);
+    expect(bannerRect.top, greaterThan(tester.getRect(scroll).bottom));
+    expect(bannerRect.bottom, lessThan(642));
+    await tester.drag(scroll, const Offset(0, -160));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(ad), bannerRect);
 
     await tapButton('광고 및 개인정보');
     await tapButton('광고 끄기');
     expect(preferences.getBool(advertisingConsentKey), isFalse);
     expect(find.byType(AdBanner), findsNothing);
+    expect(adCalls.last.method, 'disposeAd');
+    expect(adCalls.last.arguments['adId'], request['adId']);
+    final callsAfterWithdrawal = adCalls.length;
     await tester.pumpWidget(const SizedBox.shrink());
     await openHome();
     expect(find.byType(AdBanner), findsNothing);
-    expect(adCalls, hasLength(3));
+    expect(adCalls, hasLength(callsAfterWithdrawal));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }
