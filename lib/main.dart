@@ -2898,7 +2898,7 @@ class _AdBannerState extends State<AdBanner> {
       if (!mounted) return;
       const androidTestBanner = 'ca-app-pub-3940256099942544/6300978111';
       const iosTestBanner = 'ca-app-pub-3940256099942544/2934735716';
-      const iosLiveBanner = 'ca-app-pub-8415150751807139/2535984134';
+      const iosLiveBanner = 'ca-app-pub-6973627802571104/7527242316';
       const useLiveIosBanner =
           kReleaseMode && !bool.fromEnvironment('ADMOB_TEST_ADS');
       banner = BannerAd(
